@@ -1,7 +1,13 @@
 import collections
+import sys
 
 from typing import Any, Dict, BinaryIO, TextIO, Optional, Tuple, final, List
 from enum import Enum
+
+if sys.version_info >= (3, 12):
+    from collections.abc import Buffer
+else:
+    from typing_extensions import Buffer
 
 class CompileError(Exception):
     r"""
@@ -28,6 +34,7 @@ class Compiler:
         relaxed_re_syntax: bool = False,
         error_on_slow_pattern: bool = False,
         includes_enabled: bool = True,
+        ignore_invalid_rules: bool = False,
     ) -> Compiler:
         r"""
         Creates a new [`Compiler`].
@@ -49,6 +56,9 @@ class Compiler:
 
         The `includes_enabled` argument controls whether the compiler should
         enable or disable the inclusion of files with the `include` directive.
+
+        The `ignore_invalid_rules` argument tells the compiler to report reasons
+        for ignoring invalid rules in [`Compiler::ignored_rules`].
         """
         ...
 
@@ -144,7 +154,7 @@ class Compiler:
         """
         ...
 
-    def ignored_rules() -> List[IgnoredRule]:
+    def ignored_rules(self) -> List[IgnoredRule]:
         r"""
         Retrieve all ignored rules during compilation.
 
@@ -212,9 +222,9 @@ class Compiler:
 
 @final
 class IgnoredRuleReason(Enum):
-    IgnoredModule: int
-    IgnoredRule: int
-    CompileError: int
+    IgnoredModule = ...
+    IgnoredRule = ...
+    CompileError = ...
 
 @final
 class IgnoredRule:
@@ -223,19 +233,22 @@ class IgnoredRule:
 
     See [`Compiler::ignore_invalid_rules] for details.
     """
-    def name() -> str:
+    @property
+    def name(self) -> str:
         r"""
         Name of the ignored rule.
         """
         ...
 
-    def message() -> str:
+    @property
+    def message(self) -> str:
         r"""
         Message for why the rule was ignored.
         """
         ...
 
-    def reason() -> IgnoredRuleReason:
+    @property
+    def reason(self) -> IgnoredRuleReason:
         r"""
         Reason for why the rule was ignored.
         """
@@ -276,9 +289,12 @@ class Scanner:
         """
         ...
 
-    def scan(self, data: bytes) -> ScanResults:
+    def scan(self, data: Buffer) -> ScanResults:
         r"""
         Scans in-memory data.
+
+        `data` can be any object implementing the buffer protocol. Read-only
+        buffers are not copied, they must not be modified during the scan.
         """
         ...
 
@@ -288,7 +304,7 @@ class Scanner:
         """
         ...
 
-    def scan_with_options(self, data: bytes, options: ScanOptions) -> ScanResults:
+    def scan_with_options(self, data: Buffer, options: ScanOptions) -> ScanResults:
         r"""
         Like `scan`, but with options.
         """
@@ -539,13 +555,16 @@ class Rules:
     def __iter__(self) -> collections.abc.Iterator[Rule]:
         ...
 
-    def scan(self, data: bytes) -> ScanResults:
+    def scan(self, data: Buffer) -> ScanResults:
         r"""
         Scans in-memory data with these rules.
+
+        `data` can be any object implementing the buffer protocol. Read-only
+        buffers are not copied, they must not be modified during the scan.
         """
         ...
 
-    def scan_with_options(self, data: bytes, options: ScanOptions) -> ScanResults:
+    def scan_with_options(self, data: Buffer, options: ScanOptions) -> ScanResults:
         r"""
         Like `scan`, but with options.
         """
@@ -605,20 +624,20 @@ class Module:
     def __new__(cls, name: str) -> Module:
         r"""Creates a new [`Module`] with the given name, which must be a valid YARA-X module name."""
         ...
-    def invoke(self, data: str) -> Any:
+    def invoke(self, data: Buffer) -> Any:
         r"""Parse the data and collect module metadata."""
         ...
 
 @final
 class MetaType(Enum):
-    STRING: int
-    INTEGER: int
-    FLOAT: int
-    BOOL: int
-    SHA256: int
-    SHA1: int
-    MD5: int
-    HASH: int
+    STRING = ...
+    INTEGER = ...
+    FLOAT = ...
+    BOOL = ...
+    SHA256 = ...
+    SHA1 = ...
+    MD5 = ...
+    HASH = ...
 
 @final
 class CheckResult:
