@@ -2098,6 +2098,20 @@ fn regexp_patterns_2() {
     pattern_match!(r#"/a.(bc.){2}/"#, b"aabcabca", b"aabcabca");
     pattern_match!(r#"/(ab{1,2}c){1,3}/"#, b"abbcabc", b"abbcabc");
     pattern_match!(r#"/ab(c|cc){1,3}d/"#, b"abccccccd", b"abccccccd");
+    // The atom is taken from inside the repetition. The optional copies
+    // must not be matched both forward and backward from the atom.
+    pattern_match!(r#"/a{1,2}/"#, b"aaa", b"aa");
+    pattern_match!(r#"/.{1,4}/"#, b"abcdefg", b"abcd");
+    pattern_match!(r#"/a{1,2}b/"#, b"aaab", b"aab");
+    pattern_match!(r#"/(ab){1,2}c/"#, b"abababc", b"ababc");
+    pattern_match!(r#"/(a.){2,3}x/"#, b"a1a2a3a4x", b"a2a3a4x");
+    rule_true!(
+        r#"rule test {
+            strings: $a = /a{1,3}b/
+            condition: #a == 3 and @a[1] == 3 and !a[1] == 4
+        }"#,
+        b"aaaaaab"
+    );
     pattern_match!(r#"/abcd.{9}e/s"#, b"abcdxxxxxxxxxe", b"abcdxxxxxxxxxe");
     pattern_match!(r#"/abc.{0,3}def/s"#, b"abcdef", b"abcdef");
     pattern_match!(r#"/ab.{0,3}cdef/s"#, b"abcdef", b"abcdef");
@@ -3010,6 +3024,47 @@ fn regexp_wide() {
         r"/.{2,4}Cb0.{1,}\x00/s wide",
         b"\x00\x000\x00C\x00b\x000\x00b\x00A\x00\x00"
     );
+}
+
+#[test]
+fn wide_chained_gaps() {
+    // The gaps in these patterns are large enough for splitting the pattern
+    // in two. They are expressed in characters, not in bytes.
+    let wide = |gap: usize| -> Vec<u8> {
+        let text = format!("abcd{}wxyz", ".".repeat(gap));
+        text.bytes().flat_map(|b| [b, 0]).collect()
+    };
+
+    let bounded = r#"
+        rule test {
+          strings: $a = /abcd.{250,300}wxyz/s wide
+          condition: $a
+        }"#;
+
+    rule_false!(bounded, wide(150).as_slice());
+    rule_false!(bounded, wide(249).as_slice());
+    rule_true!(bounded, wide(250).as_slice());
+    rule_true!(bounded, wide(300).as_slice());
+    rule_false!(bounded, wide(301).as_slice());
+
+    let unbounded = r#"
+        rule test {
+          strings: $a = /abcd.{250,}wxy[yz]/s wide
+          condition: $a
+        }"#;
+
+    rule_false!(unbounded, wide(249).as_slice());
+    rule_true!(unbounded, wide(250).as_slice());
+
+    let ascii_wide = r#"
+        rule test {
+          strings: $a = /abcd.{0,300}wxyz/s ascii wide
+          condition: $a
+        }"#;
+
+    rule_true!(ascii_wide, wide(300).as_slice());
+    rule_true!(ascii_wide, format!("abcd{}wxyz", ".".repeat(300)).as_bytes());
+    rule_false!(ascii_wide, format!("abcd{}wxyz", ".".repeat(301)).as_bytes());
 }
 
 #[test]
@@ -4729,6 +4784,43 @@ fn of_zero_quantifier() {
 }
 
 #[test]
+fn lazy_pattern_search() {
+    // The search for patterns is triggered by the first expression that needs
+    // it. In all these conditions the first one that mentions `$a` may not be
+    // evaluated, and the search must be triggered by some other.
+    for condition in [
+        // Undefined value before the first use of `$a`.
+        "uint8(filesize) == #a or $a",
+        "not defined (uint8(filesize) + #a) and $a",
+        "(with x = uint8(filesize) : (x == #a)) or $a",
+        "(for uint8(filesize) i in (1..2) : ($a)) or $a",
+        "(for any i in (uint8(filesize)..#a) : (true)) or $a",
+        "(for any i in (#a..uint8(filesize)) : (true)) or $a",
+        // Loops with zero iterations.
+        "(for any i in (filesize..1) : ($a)) or $a",
+        "(for any i in (filesize..1) : (i == #a)) or #a == 1",
+        // `#a` and `@a` are evaluated in the last iteration only.
+        "for all i in (0, #a) : ($a)",
+        "for all i in (0, 1, @a) : (#a == 1)",
+        "not for any i in (0, #a) : (#a == 0)",
+        // `of` expression tuples that short-circuit before evaluating `$a`.
+        "(all of (false, $a)) or $a",
+        "(any of (true, $a)) and $a",
+    ] {
+        rule_true!(
+            format!(
+                r#"rule test {{
+                    strings: $a = "foo"
+                    condition: {condition}
+                }}"#
+            )
+            .as_str(),
+            b"foobar"
+        );
+    }
+}
+
+#[test]
 fn of() {
     condition_true!(r#"any of (false, true)"#);
     condition_true!(r#"all of (true, true)"#);
@@ -4738,6 +4830,17 @@ fn of() {
 
     condition_true!(r#"none of (1 == 0, 2 == 0)"#);
     condition_true!(r#"all of (1 == 1, 2 == 2)"#);
+
+    // `uint8(filesize)` is undefined. An undefined item counts as false, no
+    // matter its position in the tuple.
+    condition_true!("any of (uint8(filesize) == 0, true)");
+    condition_true!("any of (true, uint8(filesize) == 0)");
+    condition_true!("2 of (uint8(filesize) == 0, true, true)");
+    condition_true!("50% of (uint8(filesize) == 0, true)");
+    condition_true!("none of (uint8(filesize) == 0, false)");
+    condition_false!("any of (uint8(filesize) == 0, false)");
+    condition_false!("all of (uint8(filesize) == 0, true)");
+    condition_false!("none of (uint8(filesize) == 0, true)");
 
     condition_true!(
         r#"
